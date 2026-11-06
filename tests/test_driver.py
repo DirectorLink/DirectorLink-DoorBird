@@ -372,6 +372,49 @@ d3.start(dit="DIT_UPDATING")
 check(d3.var("DIRECTORLINK_CAMERA_EVENTS") == "Alert=1,Ring=2" and d3.var("LAST_RING") == "2026-10-05T18:30:00Z",
       "a saved value never replaces it (the saved LAST_RING comes back)")
 
+
+# ================================================================ settings 1.0.1 saved, as Director gives them back
+def as_101(persist):
+    """The saved values as 1.0.1 wrote them: plain JSON, which Director hands back decoded."""
+    return {k: (v[len("json:"):] if isinstance(v, str) and v.startswith("json:") else v) for k, v in persist.items()}
+
+
+saved = d.persisted()
+check(saved["DL_STATE"].startswith("json:{") and saved["DL_VARS"].startswith("json:{") and saved["DL_TOKEN"] == token,
+      "settings are saved as json: plus JSON, which Director gives back as written (the token as it is)")
+for base, decodes in ((1, True), (0, True), (1, False)):
+    how = f"decoded, arrays from {base}" if decodes else "not decoded"
+    d4 = Driver(bird, props=PROPS, persist=as_101(saved), director_array_base=base, director_decodes=decodes)
+    bird.clock = d4.now
+    check(d4.bindings().keys() == d.bindings().keys(),
+          f"1.0.1's settings ({how}): the relay connections are back at load, before Director restores bindings")
+    n = len(bird.calls)
+    d4.start(dit="DIT_UPDATING")
+    for _ in range(3):
+        d4.pump()
+    text = "\n".join(d4.logs())
+    writes = [c for c in bird.calls[n:] if c["method"] == "POST" or c["query"].get("action")]
+    check(d4.token() == token and d4.var("LAST_RING") == d.var("LAST_RING") and d4.var("LAST_DOORBELL") == "1"
+          and "Relay 1: connection" not in text and "(build " not in text and not writes,
+          f"the token, the last ring, the DoorBird's info and its HTTP calls come back: nothing new, nothing written ({how})")
+    again = d4.persisted()
+    check(again["DL_STATE"].startswith("json:{") and again["DL_VARS"].startswith("json:{")
+          and ("Saved settings read as 1.0.1 left them (" + ("decoded" if decodes else "not decoded") + " by Director)") in text,
+          f"saved again in the new form, and the log says so ({how})")
+    d5 = Driver(bird, props=PROPS, persist=again, director_array_base=base, director_decodes=decodes)
+    bird.clock = d5.now
+    d5.start(dit="DIT_STARTUP")
+    check(d5.bindings().keys() == d.bindings().keys() and d5.var("LAST_RING") == d.var("LAST_RING")
+          and "1.0.1" not in "\n".join(d5.logs()), f"the next start reads the new form, without that line ({how})")
+bird.clock = d2.now
+old_dl = {"DL_STATE": '{"olds":[{"created":["doorbell|1"],"host":"192.168.50.31","mac":"","tries":0,"unchecked":[],"user":"c4"}]}',
+          "DL_OLD_PASS": '{"192.168.50.31":"the-old-password"}'}
+d4 = Driver(DoorBird(), props=PROPS, persist=old_dl)
+d4.call("OnDriverInit", "DIT_UPDATING")
+check(d4.eval("#gCfg.olds") == 1 and d4.eval("gCfg.oldPass['192.168.50.31']") == "the-old-password"
+      and d4.eval("gCfg.olds[1].created['doorbell|1']") is True,
+      "1.0.1's settings, decoded: an old DoorBird still to leave and its login come back too")
+
 # ================================================================ the controller's address changes
 d2.g.CONTROLLER_IP = "192.168.50.11"
 ids_before = bird.own_favorite_ids(token)
@@ -1011,6 +1054,12 @@ run_until_post(d, '"input":"doorbell"')
 bird.up = False
 settle(d, 20)
 check(d.eval("next(gReg.unchecked) ~= nil") is True, "a write without its read back is remembered (saved)")
+for decodes in (True, False):
+    d9 = Driver(bird, props=PROPS, persist=as_101(d.persisted()), director_decodes=decodes)
+    d9.call("OnDriverInit", "DIT_STARTUP")
+    check((d9.eval("next(gReg.unchecked) ~= nil") is True) != decodes,
+          "from 1.0.1's settings it is not taken once Director decoded them (no longer {} or [] as written)" if decodes
+          else "from 1.0.1's settings not decoded, it is")
 bird.up = True
 d2 = Driver(bird, props=PROPS, persist=d.persisted())
 bird.clock = d2.now

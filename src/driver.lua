@@ -81,6 +81,8 @@ gState = {
 	pageFor = nil,       -- the address and login the camera page was last written with (only once it worked)
 	pageMustWrite = false, -- the login changed: the camera page is written (not only compared)
 	tile = nil, cameraId = nil, buttons = {}, codes = {},
+	storedAs = nil,      -- how the saved settings came back at the start (StoreGet)
+	oldStore = false,    -- some came back in 1.0.1's form: saved again in this one
 }
 
 -- Saved: the event token, the event server's port, the per-button events and relay connections, the
@@ -160,7 +162,53 @@ end
 
 --[[=============================================================================
     Saved settings
+
+    Written as "json:" followed by JSON. Director hands a stored text that is
+    JSON back already decoded, as a Lua table (DirectorLink ADR-028), and this
+    form as written. Up to 1.0.1 the driver wrote plain JSON and accepted only
+    a text, so on a controller it started each time without its relays, its
+    HTTP calls and its last events (seen on OS 4.2.1): its relay connections
+    then came only once the DoorBird answered, after Director had restored
+    their bindings. A table Director decoded is still read, once.
 ===============================================================================]]
+local STORE_PREFIX = "json:"
+
+local function StoreSet(name, value, encrypted)
+	return (pcall(function() C4:PersistSetValue(name, STORE_PREFIX .. JsonEncode(value), encrypted == true) end))
+end
+
+-- A table Director decoded, in the form JsonDecode gives: arrays from 1 in order (whatever index
+-- Director starts them at), other tables objects
+local function FromDirector(v, depth)
+	if type(v) ~= "table" or v == JSON_NULL then return v end
+	depth = (depth or 0) + 1
+	if depth > 64 then return nil end
+	local indexes, named = {}, false
+	for k in pairs(v) do
+		if type(k) == "number" then indexes[#indexes + 1] = k else named = true end
+	end
+	if named then
+		local obj = {}
+		for k, x in pairs(v) do obj[tostring(k)] = FromDirector(x, depth) end
+		return JsonObject(obj)
+	end
+	table.sort(indexes)
+	local arr = {}
+	for i, k in ipairs(indexes) do arr[i] = FromDirector(v[k], depth) end
+	return arr
+end
+
+-- The stored value, and how it came back: "json" (as written since 1.0.2), "text" (plain JSON, as
+-- 1.0.1 wrote it, as written) or "decoded" (plain JSON that Director decoded); nil when missing
+local function StoreGet(name, encrypted)
+	local ok, v = pcall(function() return C4:PersistGetValue(name, encrypted == true) end)
+	if not ok or v == nil then return nil end
+	if type(v) == "table" then return FromDirector(v), "decoded" end
+	if type(v) ~= "string" or v == "" then return nil end
+	if string.sub(v, 1, #STORE_PREFIX) == STORE_PREFIX then return (JsonDecode(string.sub(v, #STORE_PREFIX + 1))), "json" end
+	return (JsonDecode(v)), "text"
+end
+
 local function SaveCfg()
 	pcall(function()
 		local relays = {}
@@ -184,19 +232,19 @@ local function SaveCfg()
 			for k in pairs(o.created or {}) do oc[#oc + 1] = k end
 			olds[#olds + 1] = { host = o.host, user = o.user, mac = o.mac, tries = o.tries, created = oc, unchecked = uncheckedList(o.unchecked) }
 		end
-		C4:PersistSetValue("DL_STATE", JsonEncode({
+		StoreSet("DL_STATE", {
 			port = gCfg.port, relays = relays, buttons = buttons,
 			info = { model = gInfo.model, firmware = gInfo.firmware, build = gInfo.build, mac = gInfo.mac, relays = gInfo.relays },
 			reg = { host = gReg.host, wrote = gReg.wrote, favorites = favorites, created = created, skip = skip, unchecked = uncheckedList(gReg.unchecked) },
 			olds = olds, paused = gCfg.paused,
-		}))
+		})
 		local vars = {}
 		for _, name in ipairs(SAVED_VARS) do vars[name] = GetVar(name) or "" end
-		C4:PersistSetValue("DL_VARS", JsonEncode(vars))
-		-- Director refuses to encrypt an empty value
+		StoreSet("DL_VARS", JsonObject(vars))
+		-- Director refuses to encrypt an empty value. The token is not JSON: it comes back as written
 		if gCfg.token then C4:PersistSetValue("DL_TOKEN", gCfg.token, true) end
 		if #gCfg.olds > 0 then
-			C4:PersistSetValue("DL_OLD_PASS", JsonEncode(JsonObject(gCfg.oldPass)), true)
+			StoreSet("DL_OLD_PASS", JsonObject(gCfg.oldPass), true)
 		else
 			C4:PersistDeleteValue("DL_OLD_PASS")
 		end
@@ -205,7 +253,16 @@ end
 
 local function LoadCfg()
 	pcall(function()
-		local s = JsonDecode(C4:PersistGetValue("DL_STATE") or "")
+		local s, form = StoreGet("DL_STATE")
+		gState.storedAs = form
+		local function old(f)
+			if f == "text" or f == "decoded" then gState.oldStore = true end
+			if f == "decoded" then gState.storedAs = f end
+		end
+		old(form)
+		-- A write whose read back never came is put back byte for byte: a table Director decoded no
+		-- longer tells {} from [] or keeps null, so those are not taken from it (1.0.1 lost them anyway)
+		local exact = form ~= "decoded"
 		if type(s) == "table" then
 			gCfg.port = tonumber(JsonField(s, "port"))
 			for _, r in ipairs(JsonField(s, "relays") or {}) do
@@ -236,7 +293,7 @@ local function LoadCfg()
 				for _, v in ipairs(JsonField(reg, "skip") or {}) do
 					if type(v) == "table" and v[1] then gReg.skip[tostring(v[1])] = { sig = tostring(v[2] or ""), text = tostring(v[3] or "") } end
 				end
-				for _, v in ipairs(JsonField(reg, "unchecked") or {}) do
+				for _, v in ipairs(exact and JsonField(reg, "unchecked") or {}) do
 					if type(v) == "table" and v[1] and JsonIsObject(v[2]) then gReg.unchecked[tostring(v[1])] = v[2] end
 				end
 			end
@@ -245,7 +302,7 @@ local function LoadCfg()
 				if type(o) == "table" and JsonField(o, "host") then
 					local oc, ou = {}, {}
 					for _, k in ipairs(JsonField(o, "created") or {}) do oc[tostring(k)] = true end
-					for _, v in ipairs(JsonField(o, "unchecked") or {}) do
+					for _, v in ipairs(exact and JsonField(o, "unchecked") or {}) do
 						if type(v) == "table" and v[1] and JsonIsObject(v[2]) then ou[tostring(v[1])] = v[2] end
 					end
 					gCfg.olds[#gCfg.olds + 1] = { host = tostring(JsonField(o, "host")), user = tostring(JsonField(o, "user") or ""),
@@ -253,14 +310,16 @@ local function LoadCfg()
 				end
 			end
 		end
-		local v = JsonDecode(C4:PersistGetValue("DL_VARS") or "")
+		local v, varsForm = StoreGet("DL_VARS")
+		old(varsForm)
 		if type(v) == "table" then
 			gState.savedVars = v
-			if v.LAST_KEYPAD_CODE then RegisterCode(v.LAST_KEYPAD_CODE) end
+			if v.LAST_KEYPAD_CODE then RegisterCode(tostring(v.LAST_KEYPAD_CODE)) end
 		end
 		local token = C4:PersistGetValue("DL_TOKEN", true)
 		if type(token) == "string" and #token >= 16 then gCfg.token = token end
-		local op = JsonDecode(C4:PersistGetValue("DL_OLD_PASS", true) or "")
+		local op, passForm = StoreGet("DL_OLD_PASS", true)
+		old(passForm)
 		if type(op) == "table" then
 			for h, pw in pairs(op) do gCfg.oldPass[tostring(h)] = tostring(pw) end
 		end
@@ -310,7 +369,7 @@ end
 -- body of the script (see the end of this file), as Snap One asks
 function RestoreRelayBindings()
 	local ok = pcall(function()
-		local s = JsonDecode(C4:PersistGetValue("DL_STATE") or "")
+		local s = StoreGet("DL_STATE")
 		for _, r in ipairs(type(s) == "table" and JsonField(s, "relays") or {}) do
 			if type(r) == "table" and r[1] and tonumber(r[2]) then AddRelayBinding(tostring(r[1]), tonumber(r[2])) end
 		end
@@ -1548,6 +1607,8 @@ function OnDriverInit()
 		if type(saved) == "string" and v[3] == "STRING" and string.sub(v[1], 1, 13) ~= "DIRECTORLINK_" then v[2] = saved end
 	end
 	AddVariables(VARIABLES)
+	-- Once the variables hold what was saved: 1.0.1's form is replaced by this one
+	if gState.oldStore then SaveCfg() end
 	RestoreRelayBindings()
 	gBird.onAuthChange = function() UpdateStatus() end
 	SetTargetLogin(gBird, Properties["Address"], Properties["Username"], Properties["Password"])
@@ -1570,6 +1631,11 @@ end
 function OnDriverLateInit(dit)
 	ApplyLogSettings()
 	SetLogPrefix()
+	if gState.oldStore then
+		LogInfo("Saved settings read as 1.0.1 left them (%s by Director): saved again so that they come back as written",
+			gState.storedAs == "decoded" and "decoded" or "not decoded")
+		gState.oldStore = false
+	end
 	SetAgreementVariables()
 	SetVar("ONLINE", false)
 	if dit == "DIT_ADDING" or (DIT_ADDING ~= nil and dit == DIT_ADDING) then

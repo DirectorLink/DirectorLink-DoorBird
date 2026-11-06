@@ -57,7 +57,18 @@ function C4:GetControllerNetworkAddress() return CONTROLLER_IP end
 function C4:GetVersionInfo() return { version = OS_VERSION } end
 function C4:GetTime() return NOW_MS end
 function C4:PersistSetValue(n, v, enc) PERSIST[n] = v; PERSIST_ENC = PERSIST_ENC or {}; PERSIST_ENC[n] = enc and true or false end
-function C4:PersistGetValue(n) return PERSIST[n] end
+-- Like Director (DirectorLink ADR-028, and this driver up to 1.0.1 on OS 4.2.1): a stored string that is
+-- a JSON object or array comes back decoded, as a plain Lua table (arrays from DIRECTOR_ARRAY_BASE);
+-- any other string comes back as written. DIRECTOR_DECODES = false: every string as written
+DIRECTOR_ARRAY_BASE = 1; DIRECTOR_DECODES = true
+function C4:PersistGetValue(n, enc)
+  local v = PERSIST[n]
+  if DIRECTOR_DECODES and type(v) == "string" and string.find(v, "^%s*[%[{]") then
+    local t = PY_DIRECTOR_DECODE(v, DIRECTOR_ARRAY_BASE)
+    if t ~= nil then return t end
+  end
+  return v
+end
 function C4:PersistDeleteValue(n) PERSIST[n] = nil end
 function C4:GetDriverConfigInfo() return "1000001" end
 function C4:DebugLog(s) LOGS[#LOGS + 1] = s end
@@ -219,10 +230,36 @@ def py_hash(alg, s, enc):
     return h.hexdigest().upper()
 
 
+def director_decode(lua, text, base):
+    """A stored JSON text as Director hands it back: plain tables (no marks), arrays from `base`, null left out."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+
+    def to_lua(v):
+        if isinstance(v, dict):
+            t = lua.table()
+            for k, x in v.items():
+                if x is not None:
+                    t[k] = to_lua(x)
+            return t
+        if isinstance(v, list):
+            t = lua.table()
+            for i, x in enumerate(v):
+                if x is not None:
+                    t[i + int(base)] = to_lua(x)
+            return t
+        return v
+
+    return to_lua(value) if isinstance(value, (dict, list)) else None
+
+
 class Driver:
     """The driver in a fresh Lua state. props: property values; persist: saved values (a restart)."""
 
-    def __init__(self, responder=None, props=None, persist=None, device_id=900, controller_ip=None):
+    def __init__(self, responder=None, props=None, persist=None, device_id=900, controller_ip=None,
+                 director_array_base=1, director_decodes=True):
         self.lua = lupa.LuaRuntime(unpack_returned_tuples=True, encoding="latin-1")
         g = self.lua.globals()
         self.responder = responder or (lambda m, u, h, b: (None, None, None))
@@ -230,11 +267,13 @@ class Driver:
         g.PY_HASH = py_hash
         g.PY_B64D = lambda s: base64.b64decode(s).decode("latin-1")
         g.PY_HTTP = self._http
+        g.PY_DIRECTOR_DECODE = lambda text, base: director_decode(self.lua, text, base)
         defaults = defaults_from_xml(os.path.join(ROOT, "src", "driver.xml"))
         defaults.update(props or {})
         g.Properties = self.lua.table_from(defaults)
         self.lua.execute(STUB)
         g.DEVICE_ID = device_id
+        g.DIRECTOR_ARRAY_BASE, g.DIRECTOR_DECODES = director_array_base, director_decodes
         if controller_ip:
             g.CONTROLLER_IP = controller_ip
         for k, v in (persist or {}).items():

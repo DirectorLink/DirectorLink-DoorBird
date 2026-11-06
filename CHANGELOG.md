@@ -2,6 +2,12 @@
 
 All notable changes to DirectorLink · DoorBird for Control4. Versions follow the `VERSION` file; the driver version Composer compares is in brackets.
 
+## 1.0.2 (1000299) - 2026-11-06
+
+- **Saved settings come back after a restart.** Director hands a stored text that is JSON back already decoded, as a Lua table, and up to 1.0.1 the driver accepted only a text. So on a controller it started each time without its saved settings, although they were saved. Its relay connections came only once the DoorBird answered, after Director had tried to restore their bindings. Director then bound them again, but a driver that reads the bindings when it starts, like DirectorLink, found the Relay Gate Controller on *Relay 1* unbound, and DirectorLink showed no gate at the doorbell after a restart (seen on the D2101KV's controller, OS 4.2.1). `LAST_RING` and the other last events also came back empty, and so did the DoorBird's info and the list of writes still to check. The event token is not JSON and came back, so events kept working.
+- Settings are now stored as `json:` followed by JSON, which Director returns as written, the way DirectorLink stores its own (its ADR-028). The first start after the update reads what 1.0.1 left, decoded or not, saves it again in the new form and says so once in the log. A write still waiting for its check is not taken from a table Director decoded, because that table no longer tells `{}` from `[]`; 1.0.1 lost those at every start anyway.
+- The tests' Control4 hands stored JSON back decoded, as Director does, so the tests now see what the controller saw.
+
 ## 1.0.1 (1000199) - 2026-10-06
 
 - New string variable `DIRECTORLINK_CAMERA_EVENTS` = `Alert=1,Ring=2`: the ids of the *Alert* and *Ring* events, so DirectorLink finds them by what the driver says. It comes after the existing variables (their order does not change) and, like `DIRECTORLINK_CAMERA`, is written on every start, also after an update.

@@ -2,6 +2,11 @@
 
 All notable changes to DirectorLink · DoorBird for Control4. Versions follow the `VERSION` file; the driver version Composer compares is in brackets.
 
+## 1.0.3 (1000399) - 2026-12-14
+
+- **The driver follows the DoorBird to a new address.** On the owner's controller the router gave the DoorBird another address twice after a power cut (192.168.1.113 to .115 in November, .115 to .112 on 2026-12-12) and the old one to another device, which answers with a web page: the driver kept asking the old address, logged a warning every minute (2,840 times) and refused the DoorBird's event calls from its new address, so rings and motion stopped. Its event calls carry the driver's token from the new address: while the old one does not answer as a DoorBird, the driver now asks the new one for `info.cgi` with its login and, when it answers with the same MAC, sets **Address** to it, logs `The DoorBird moved from … to …` and carries on there with the same HTTP calls (the path a hand-made change of Address to the same DoorBird already took). While the DoorBird answers at its address, a call with the token from elsewhere is refused as before; another DoorBird (another MAC) is not followed; at most one check a minute.
+- The warning that the address answers but not as a DoorBird is logged once, until it answers again, and says that the driver follows the DoorBird at its next event.
+
 ## 1.0.2 (1000299) - 2026-11-06
 
 - **Saved settings come back after a restart.** Director hands a stored text that is JSON back already decoded, as a Lua table, and up to 1.0.1 the driver accepted only a text. So on a controller it started each time without its saved settings, although they were saved. Its relay connections came only once the DoorBird answered, after Director had tried to restore their bindings. Director then bound them again, but a driver that reads the bindings when it starts, like DirectorLink, found the Relay Gate Controller on *Relay 1* unbound, and DirectorLink showed no gate at the doorbell after a restart (seen on the D2101KV's controller, OS 4.2.1). `LAST_RING` and the other last events also came back empty, and so did the DoorBird's info and the list of writes still to check. The event token is not JSON and came back, so events kept working.

@@ -108,8 +108,13 @@ local function HandleRequest(client, text)
 		return Refuse(client, ip, "self-test from another address")
 	end
 	local source = EventServerSource()
-	if not source then return Refuse(client, ip, "the DoorBird's address is not known yet") end
-	if ip ~= source then return Refuse(client, ip, "not the DoorBird (" .. source .. ")") end
+	if not source or ip ~= source then
+		-- The token from another address: the DoorBird may have a new one (1.0.3). The driver checks
+		-- it (EventServerStranger); this call is refused all the same.
+		if EventServerStranger then pcall(EventServerStranger, ip) end
+		if not source then return Refuse(client, ip, "the DoorBird's address is not known yet") end
+		return Refuse(client, ip, "not the DoorBird (" .. source .. ")")
+	end
 	gServer.accepted = gServer.accepted + 1
 	if e == "keypad" then RegisterCode(p) end
 	LogDebug("Event call from the DoorBird (%s): %s%s", ip, e, p ~= "" and (" " .. p) or "")

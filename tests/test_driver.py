@@ -1130,4 +1130,73 @@ settle(d)
 check(a.entry("relay", "2") is None and a.own_favorite_ids(d.token()) == [] and a.others_unchanged(d.token())[0],
       "an entry created as the Address changed is removed whole from the old DoorBird")
 
+# ================================================================ following the DoorBird to a new address (1.0.3)
+# The router gives the DoorBird another address and its old one to another device (a TV that answers
+# with a web page, as on the owner's controller): the driver follows the DoorBird, by its event calls
+# and its MAC, only while the old address does not answer as a DoorBird.
+from urllib.parse import urlsplit as _split
+
+NEW_IP = "192.168.50.112"
+tv = {"hits": 0}
+moved = DoorBird()
+other = DoorBird(host="192.168.50.77", info="info_d1101v_wifi.json")  # another DoorBird (another MAC)
+
+
+def router(method, url, headers, body):
+    host = _split(url).hostname
+    if host == HOST and moved.host != HOST:
+        tv["hits"] += 1
+        return 200, {"Content-Type": "text/html"}, "<HTML><HEAD><TITLE>302 </TITLE></HEAD></HTML>"
+    if host == other.host:
+        return other(method, url, headers, body)
+    return moved(method, url, headers, body)
+
+
+d = Driver(router, props=PROPS)
+moved.clock = other.clock = d.now
+d.start()
+tok = d.token()
+ids = moved.own_favorite_ids(tok)
+check(d.eval("gInfo.mac") != "" and d.eval("gState.online") is True, "the DoorBird answers and its MAC is known")
+
+# While the DoorBird answers at its address, a call with the token from elsewhere is refused, unchecked
+d.clear()
+n = len(d.g.HTTP_LOG)
+check(d.callback(f"e=motion&t={tok}", ip=NEW_IP)[0] == 403, "the DoorBird answers: a call from another address is refused")
+d.pump()
+check(not any(NEW_IP in str(d.g.HTTP_LOG[i + 1].url) for i in range(n, len(d.g.HTTP_LOG))), "and nothing is asked there")
+
+# The router gives the DoorBird a new address; the old one answers as a TV
+moved.host = NEW_IP
+for _ in range(3):
+    tick(d)
+check(d.eval("gState.online") is False, "the old address no longer answers as a DoorBird: offline")
+warned = [l for l in d.logs() if "answers, but not as a DoorBird" in l]
+# Each line reaches the log twice here (print and the debug log): once is 2, every minute would be 6
+check(len(warned) == 2, f"the warning is logged once, not every minute ({len(warned)})")
+
+# Another DoorBird with the token (another MAC): not followed
+d.clear()
+check(d.callback(f"e=motion&t={tok}", ip=other.host)[0] == 403, "a call from another DoorBird is refused")
+for _ in range(5):
+    d.pump()
+check(d.g.Properties["Address"] == HOST and any("is not this DoorBird" in l for l in d.logs()), "another DoorBird (another MAC): not followed")
+
+# Its event call from the new address: checked there (info.cgi, the same MAC), then followed
+d.advance(61000)
+d.clear()
+check(d.callback(f"e=motion&t={tok}", ip=NEW_IP)[0] == 403, "the first call from the new address is refused")
+for _ in range(10):
+    d.pump()
+check(d.g.Properties["Address"] == NEW_IP, f"the Address follows the DoorBird ({d.g.Properties['Address']})")
+check(any(f"The DoorBird moved from {HOST} to {NEW_IP}" in l for l in d.logs()), "and the move is logged")
+for _ in range(10):
+    d.pump()
+check(d.eval("gState.online") is True and moved.own_favorite_ids(tok) == ids and d.eval("#gCfg.olds") == 0,
+      "it answers there, with the same HTTP calls, and it is not an old DoorBird to leave")
+d.clear()
+d.advance(6000)
+check(d.callback(f"e=doorbell&p=1&t={tok}", ip=NEW_IP)[0] == 200 and d.events() == ["Ring"], "its next ring from the new address rings")
+check(PASSWORD not in "\n".join(d.logs()) and tok not in "\n".join(d.logs()), "no log line shows the password or the token")
+
 finish()

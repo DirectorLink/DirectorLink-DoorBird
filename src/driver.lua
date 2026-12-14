@@ -1074,10 +1074,18 @@ local function OnInfo(code, body, err, reason)
 		if not info then
 			gState.notDoorBird, gState.lastError = true, why
 			SetOnline(false)
-			LogWarn("No DoorBird answers at %s: info.cgi %s", gBird.host, why)
+			-- Once until it answers again (it was logged every minute, 2,840 times on the owner's
+			-- controller after the router gave the DoorBird another address and this one to a TV)
+			if gState.warnedNotDoorBird ~= gBird.host then
+				gState.warnedNotDoorBird = gBird.host
+				LogWarn("%s answers, but not as a DoorBird (info.cgi %s): if the router gave the DoorBird another address, the driver follows it at its next event", gBird.host, why)
+			else
+				LogDebug("Still no DoorBird at %s: info.cgi %s", gBird.host, why)
+			end
 			UpdateStatus()
 			return
 		end
+		gState.warnedNotDoorBird = nil
 		gState.notDoorBird, gState.lastError, gState.fails = false, nil, 0
 		SetProblem("login", nil)
 		SyncCameraPage("the DoorBird took the login")
@@ -1308,6 +1316,54 @@ local function ApplyLogin()
 	UpdatePermissions()
 	gState.leaveAfterInfo = #gCfg.olds > 0
 	Connect("login changed")
+end
+
+--[[=============================================================================
+    Following the DoorBird to a new address (1.0.3)
+    The router may give the DoorBird another address (after a power cut, on the owner's
+    controller twice). Its event calls still come, with the token, from the new one: the driver
+    follows it there, but only while the DoorBird does not answer at its address, and only once
+    info.cgi at the new one, with the driver's login, answers as a DoorBird with the same MAC. A
+    call with the token from elsewhere while the DoorBird answers is refused, as always.
+===============================================================================]]
+MOVE_PROBE_GAP_S = 60
+gMove = { probing = nil, lastAt = nil }
+
+function EventServerStranger(ip)
+	if not IsIPv4(ip) or ip == gBird.host or ip == "127.0.0.1" or ip == ControllerAddress() then return end
+	if not Configured() or gState.removed or gState.loginPending or gBird.authFailed then return end
+	if gState.online ~= false then
+		LogDebug("A call with the event token from %s while the DoorBird answers at %s: not followed", ip, gBird.host)
+		return
+	end
+	if gInfo.mac == "" then
+		LogInfo("A call with the event token from %s, but the DoorBird's MAC is not known yet: not followed", ip)
+		return
+	end
+	local now = NowMs() / 1000
+	if gMove.probing or (gMove.lastAt and now - gMove.lastAt < MOVE_PROBE_GAP_S) then return end
+	gMove.probing, gMove.lastAt = ip, now
+	local mac = gInfo.mac
+	local probe = NewTarget({ host = ip, user = gBird.user, pass = gBird.pass, name = "DoorBird at a new address?" })
+	LogInfo("A call with the event token from %s while %s does not answer: checking whether the DoorBird is there", ip, gBird.host)
+	DoorBirdRequest(probe, { path = "/bha-api/info.cgi", label = "info.cgi (new address?)" }, function(code, body, err)
+		gMove.probing = nil
+		if code ~= 200 then
+			LogInfo("No DoorBird answered at %s (%s): not followed", ip, tostring(err or (code and ("HTTP " .. code)) or "no answer"))
+			return
+		end
+		local info = ParseInfo(body)
+		if not info or info.mac == "" or info.mac ~= mac then
+			LogWarn("%s sent the event token but is not this DoorBird (%s): not followed", ip, info and ("MAC " .. tostring(info.mac)) or "not a DoorBird")
+			return
+		end
+		if gState.online ~= false or gState.removed then return end
+		local old = gBird.host
+		LogWarn("The DoorBird moved from %s to %s (the same MAC %s): the Address follows it", old, ip, MacText())
+		pcall(function() C4:UpdateProperty("Address", ip) end)
+		Properties["Address"] = ip
+		ApplyLogin()
+	end)
 end
 
 --[[=============================================================================

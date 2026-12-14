@@ -51,7 +51,7 @@
 <h2>Setup</h2>
 <ol class="steps">
   <li><b>Make a DoorBird user for Control4.</b> In the DoorBird app: <i>Settings &rarr; Administration</i> (log in with the administration user), <i>User &rarr; Add</i>. Turn on the permissions <b>API-Operator</b>, <b>Watch Always</b>, <b>History</b> and <b>Motion</b>, and save. Note its username (for example <code>ghchdi0002</code>) and password.</li>
-  <li><b>Give the DoorBird a fixed IP address</b> in the router.</li>
+  <li><b>Give the DoorBird a fixed IP address</b> in the router. From 1.0.3 the driver also follows the DoorBird to a new address, at its next event call, if it answers there with the same MAC.</li>
   <li>In this driver's properties enter <b>Address</b> (the DoorBird's IP), <b>Username</b> and <b>Password</b>. <b>Status</b> says <i>Online - events live</i> within half a minute, and <b>DoorBird</b> shows the model, firmware and relays.</li>
   <li><b>The gate:</b> <b>Gate Relay</b> (<i>Relay 1</i> by default, or <i>Nothing</i>) is what a tap on the tile opens. For a Control4 <i>Relay Gate</i>, <i>Door</i> or <i>Garage Controller</i>, bind it under <i>Connections &rarr; Control</i> to <b>Relay 1</b> (or another relay).</li>
 </ol>

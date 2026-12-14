@@ -96,7 +96,7 @@
 			<property><name>DoorBird</name><type>STRING</type><readonly>true</readonly><default></default></property>
 			<property>
 				<name>Address</name><type>STRING</type><readonly>false</readonly><default></default>
-				<tooltip>The DoorBird's IP address, for example 192.168.1.50. Give the DoorBird a fixed address in the router.</tooltip>
+				<tooltip>The DoorBird's IP address, for example 192.168.1.50. Give the DoorBird a fixed address in the router; if it gets another one, the driver follows it (1.0.3).</tooltip>
 			</property>
 			<property>
 				<name>Username</name><type>STRING</type><readonly>false</readonly><default></default>
